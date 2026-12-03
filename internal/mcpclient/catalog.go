@@ -15,7 +15,21 @@ type CatalogEntry struct {
 	Tool         *mcp.Tool
 	UpstreamID   uuid.UUID
 	UpstreamName string
+
+	// ExposedName is the name agents see and call; set by NewCatalog. It is
+	// Tool.Name unless several upstreams provide a tool with that name, in
+	// which case every colliding entry is exposed as "<upstream>__<tool>":
+	// a bare name would let whichever upstream was activated first in a
+	// session silently shadow the others. Calls to the upstream always use
+	// Tool.Name.
+	ExposedName string
 }
+
+// qualifiedNameSeparator joins the upstream and tool name of a colliding
+// tool. A double underscore keeps the result within the [A-Za-z0-9_-]
+// character set LLM tool-calling APIs accept, and is unlikely to appear in
+// either part.
+const qualifiedNameSeparator = "__"
 
 // BM25 parameters.
 const (
@@ -50,11 +64,70 @@ type Catalog struct {
 	avgDescLen float64
 }
 
-// NewCatalog creates a Catalog and builds the BM25 index.
+// NewCatalog creates a Catalog, assigns every entry its ExposedName, and
+// builds the BM25 index. It sets ExposedName on the given entries in place.
 func NewCatalog(entries []*CatalogEntry) *Catalog {
+	assignExposedNames(entries)
 	c := &Catalog{entries: entries}
 	c.buildIndex()
 	return c
+}
+
+// assignExposedNames gives each entry the name it is exposed under. Names
+// provided by a single upstream are kept; names provided by several upstreams
+// are qualified with the upstream name for all of them, so the outcome does
+// not depend on upstream or activation order. If a qualified name still
+// clashes (two upstreams whose names sanitize to the same string), the
+// upstream ID prefix is added to make it unique.
+func assignExposedNames(entries []*CatalogEntry) {
+	providers := make(map[string]map[uuid.UUID]struct{}, len(entries))
+	for _, e := range entries {
+		ids, ok := providers[e.Tool.Name]
+		if !ok {
+			ids = make(map[uuid.UUID]struct{}, 1)
+			providers[e.Tool.Name] = ids
+		}
+		ids[e.UpstreamID] = struct{}{}
+	}
+
+	taken := make(map[string]uuid.UUID, len(entries))
+	var colliding []*CatalogEntry
+	for _, e := range entries {
+		if len(providers[e.Tool.Name]) > 1 {
+			colliding = append(colliding, e)
+			continue
+		}
+		e.ExposedName = e.Tool.Name
+		taken[e.ExposedName] = e.UpstreamID
+	}
+
+	for _, e := range colliding {
+		name := sanitizeToolNamePart(e.UpstreamName) + qualifiedNameSeparator + e.Tool.Name
+		if owner, ok := taken[name]; ok && owner != e.UpstreamID {
+			name = sanitizeToolNamePart(e.UpstreamName) + "_" + e.UpstreamID.String()[:8] +
+				qualifiedNameSeparator + e.Tool.Name
+		}
+		e.ExposedName = name
+		taken[name] = e.UpstreamID
+	}
+}
+
+// sanitizeToolNamePart maps an upstream name onto [A-Za-z0-9_-], replacing
+// every other character with '_', so a qualified tool name stays valid for
+// LLM tool-calling APIs.
+func sanitizeToolNamePart(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			b[i] = '_'
+		}
+	}
+	if len(b) == 0 {
+		return "upstream"
+	}
+	return string(b)
 }
 
 // All returns all entries in insertion order.

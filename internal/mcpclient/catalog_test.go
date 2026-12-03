@@ -140,3 +140,82 @@ func TestCatalogSearch_TokenizesUnderscore(t *testing.T) {
 		}
 	}
 }
+
+func TestNewCatalog_UniqueNamesExposedUnchanged(t *testing.T) {
+	cat := mcpclient.NewCatalog(testEntries())
+	for _, e := range cat.All() {
+		if e.ExposedName != e.Tool.Name {
+			t.Errorf("unique tool %q exposed as %q, want unchanged", e.Tool.Name, e.ExposedName)
+		}
+	}
+}
+
+func TestNewCatalog_CollidingNamesQualifiedForEveryUpstream(t *testing.T) {
+	entries := []*mcpclient.CatalogEntry{
+		{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "glean", UpstreamID: uuid.New()},
+		{Tool: &mcp.Tool{Name: "fetch"}, UpstreamName: "webtools", UpstreamID: uuid.New()},
+		{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "webtools", UpstreamID: uuid.New()},
+	}
+	// Same upstream for fetch and the second search.
+	entries[2].UpstreamID = entries[1].UpstreamID
+
+	mcpclient.NewCatalog(entries)
+
+	want := []string{"glean__search", "fetch", "webtools__search"}
+	for i, e := range entries {
+		if e.ExposedName != want[i] {
+			t.Errorf("entry %d (%s/%s): exposed as %q, want %q", i, e.UpstreamName, e.Tool.Name, e.ExposedName, want[i])
+		}
+		if i != 1 && e.Tool.Name != "search" {
+			t.Errorf("entry %d: Tool.Name changed to %q; calls to the upstream need the original", i, e.Tool.Name)
+		}
+	}
+}
+
+func TestNewCatalog_QualifiedNameIsOrderIndependent(t *testing.T) {
+	a := &mcpclient.CatalogEntry{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "alpha", UpstreamID: uuid.New()}
+	b := &mcpclient.CatalogEntry{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "beta", UpstreamID: uuid.New()}
+	mcpclient.NewCatalog([]*mcpclient.CatalogEntry{b, a})
+	if a.ExposedName != "alpha__search" || b.ExposedName != "beta__search" {
+		t.Errorf("got %q and %q, want alpha__search and beta__search", a.ExposedName, b.ExposedName)
+	}
+}
+
+func TestNewCatalog_UpstreamNameSanitizedInQualifiedName(t *testing.T) {
+	entries := []*mcpclient.CatalogEntry{
+		{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "web tools.v2", UpstreamID: uuid.New()},
+		{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "glean", UpstreamID: uuid.New()},
+	}
+	mcpclient.NewCatalog(entries)
+	if got := entries[0].ExposedName; got != "web_tools_v2__search" {
+		t.Errorf("exposed as %q, want web_tools_v2__search", got)
+	}
+}
+
+func TestNewCatalog_QualifiedNameClashGetsUpstreamIDSuffix(t *testing.T) {
+	// "a b" and "a.b" both sanitize to "a_b".
+	first := &mcpclient.CatalogEntry{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "a b", UpstreamID: uuid.New()}
+	second := &mcpclient.CatalogEntry{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "a.b", UpstreamID: uuid.New()}
+	mcpclient.NewCatalog([]*mcpclient.CatalogEntry{first, second})
+	if first.ExposedName == second.ExposedName {
+		t.Fatalf("both exposed as %q; names must stay unique", first.ExposedName)
+	}
+	want := "a_b_" + second.UpstreamID.String()[:8] + "__search"
+	if second.ExposedName != want {
+		t.Errorf("second exposed as %q, want %q", second.ExposedName, want)
+	}
+}
+
+func TestNewCatalog_QualifiedNameMatchingExistingToolGetsUpstreamIDSuffix(t *testing.T) {
+	// An upstream that already provides a tool literally named "glean__search".
+	literal := &mcpclient.CatalogEntry{Tool: &mcp.Tool{Name: "glean__search"}, UpstreamName: "other", UpstreamID: uuid.New()}
+	g := &mcpclient.CatalogEntry{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "glean", UpstreamID: uuid.New()}
+	w := &mcpclient.CatalogEntry{Tool: &mcp.Tool{Name: "search"}, UpstreamName: "webtools", UpstreamID: uuid.New()}
+	mcpclient.NewCatalog([]*mcpclient.CatalogEntry{literal, g, w})
+	if literal.ExposedName != "glean__search" {
+		t.Errorf("unique literal tool renamed to %q", literal.ExposedName)
+	}
+	if g.ExposedName == literal.ExposedName {
+		t.Errorf("qualified name %q shadows an existing tool", g.ExposedName)
+	}
+}
