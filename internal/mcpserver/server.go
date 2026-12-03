@@ -153,7 +153,11 @@ Tools are loaded lazily per session. Use ` + "`mcp_tool_search`" + ` to discover
 
 1. ` + "`mcp_tool_search`" + ` with keywords → returns tool names, descriptions, and input schemas
 2. After the search, found tools appear directly in your tool list with their original JSON Schema
-3. Call the tool by its original name — no wrapper needed
+3. Call the tool by the ` + "`tool_name`" + ` the search returned — no wrapper needed
+
+When several upstreams provide a tool with the same name, each is exposed as
+` + "`<upstream>__<tool>`" + ` (for example ` + "`webtools__search`" + ` and
+` + "`glean__search`" + `), and ` + "`upstream_tool_name`" + ` carries the original name.
 
 Example:
 ` + "```" + `
@@ -234,8 +238,8 @@ func (s *Server) makeSearchHandler(sessionID string) func(context.Context, *mcp.
 		toActivate := make([]*mcpclient.CatalogEntry, 0, len(entries))
 		if ok {
 			for _, e := range entries {
-				if !state.activatedTools[e.Tool.Name] {
-					state.activatedTools[e.Tool.Name] = true
+				if !state.activatedTools[e.ExposedName] {
+					state.activatedTools[e.ExposedName] = true
 					toActivate = append(toActivate, e)
 				}
 			}
@@ -249,7 +253,7 @@ func (s *Server) makeSearchHandler(sessionID string) func(context.Context, *mcp.
 				upstreamID := e.UpstreamID
 				toolName := e.Tool.Name
 				nativeTool := &mcp.Tool{
-					Name:        e.Tool.Name,
+					Name:        e.ExposedName,
 					Description: e.Tool.Description,
 					InputSchema: e.Tool.InputSchema,
 				}
@@ -267,11 +271,14 @@ func (s *Server) makeSearchHandler(sessionID string) func(context.Context, *mcp.
 
 		// Build response with tool metadata for the agent.
 		type result struct {
-			ToolName     string          `json:"tool_name"`
-			Description  string          `json:"description"`
-			UpstreamID   string          `json:"upstream_id"`
-			UpstreamName string          `json:"upstream_name"`
-			InputSchema  json.RawMessage `json:"input_schema,omitempty"`
+			ToolName string `json:"tool_name"`
+			// UpstreamToolName is the upstream's own name for the tool, set
+			// only when ToolName was qualified because of a name collision.
+			UpstreamToolName string          `json:"upstream_tool_name,omitempty"`
+			Description      string          `json:"description"`
+			UpstreamID       string          `json:"upstream_id"`
+			UpstreamName     string          `json:"upstream_name"`
+			InputSchema      json.RawMessage `json:"input_schema,omitempty"`
 		}
 		out := make([]result, 0, len(entries))
 		for _, e := range entries {
@@ -283,12 +290,17 @@ func (s *Server) makeSearchHandler(sessionID string) func(context.Context, *mcp.
 					slog.Warn("mcp_tool_search: marshal input_schema", "tool", e.Tool.Name, "err", err)
 				}
 			}
+			upstreamToolName := ""
+			if e.ExposedName != e.Tool.Name {
+				upstreamToolName = e.Tool.Name
+			}
 			out = append(out, result{
-				ToolName:     e.Tool.Name,
-				Description:  e.Tool.Description,
-				UpstreamID:   e.UpstreamID.String(),
-				UpstreamName: e.UpstreamName,
-				InputSchema:  schema,
+				ToolName:         e.ExposedName,
+				UpstreamToolName: upstreamToolName,
+				Description:      e.Tool.Description,
+				UpstreamID:       e.UpstreamID.String(),
+				UpstreamName:     e.UpstreamName,
+				InputSchema:      schema,
 			})
 		}
 

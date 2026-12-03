@@ -16,12 +16,11 @@ Many MCP servers require OAuth2 browser-based authorization, making them unusabl
 
 ## How it works for agents
 
-The proxy presents itself as a single MCP server with five virtual tools. The agent discovers tools by keyword rather than receiving hundreds of schemas upfront:
+The proxy presents itself as a single MCP server with four virtual tools. The agent discovers tools by keyword rather than receiving hundreds of schemas upfront; every tool a search finds is then activated in the session as a native MCP tool (`notifications/tools/list_changed`) and called directly by name:
 
 | Tool | Purpose |
 |---|---|
-| `mcp_tool_search` | Keyword search over all upstream tools — returns tool names, descriptions, upstream IDs |
-| `mcp_tool_call` | Call a specific tool on a specific upstream |
+| `mcp_tool_search` | Keyword search over all upstream tools — returns tool names, descriptions, input schemas, upstream IDs, and activates the found tools |
 | `upstream_status` | List connectivity and auth state of all upstreams |
 | `mcp_resource_list` | List documentation resources from all upstreams |
 | `mcp_resource_read` | Read a resource by its namespaced URI |
@@ -30,11 +29,13 @@ Typical agent flow:
 
 ```
 mcp_tool_search(query="run shell command")
-→ [{"tool_name":"exec","upstream_id":"...","upstream_name":"sandbox"}]
+→ [{"tool_name":"exec_command","upstream_id":"...","upstream_name":"sandbox", ...}]
 
-mcp_tool_call(upstream_id="...", tool_name="exec", args={"command":"echo hi"})
+exec_command(command="echo", args=["hi"])
 → "hi"
 ```
+
+**Tool name collisions.** When several upstreams provide a tool with the same name, every one of them is exposed as `<upstream>__<tool>` (upstream name mapped to `[A-Za-z0-9_-]`), for example `glean__search` and `webtools__search`; `mcp_tool_search` returns that name in `tool_name` and the original in `upstream_tool_name`. Names provided by a single upstream are unchanged. Adding an upstream that introduces a collision therefore renames the existing tool too — agents should call the `tool_name` a search returned rather than hard-code names that other upstreams may share.
 
 The proxy also exposes a `resource://mcp-proxy/guide` resource with a full usage guide that agents can read on first connect.
 

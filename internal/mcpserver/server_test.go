@@ -33,13 +33,20 @@ func openTestStore(t *testing.T) *store.Store {
 // tool named "echo" that returns the "msg" argument as text.
 func newMockUpstream(t *testing.T) *httptest.Server {
 	t.Helper()
+	return newPrefixedMockUpstream(t, "")
+}
+
+// newPrefixedMockUpstream is newMockUpstream whose "echo" returns prefix+msg,
+// so tests can tell which upstream answered.
+func newPrefixedMockUpstream(t *testing.T, prefix string) *httptest.Server {
+	t.Helper()
 	srv := mcp.NewServer(&mcp.Implementation{Name: "mock", Version: "v0.1.0"}, nil)
 	mcp.AddTool(srv, &mcp.Tool{Name: "echo", Description: "echoes the msg argument"},
 		func(_ context.Context, _ *mcp.CallToolRequest, args struct {
 			Msg string `json:"msg"`
 		}) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: args.Msg}},
+				Content: []mcp.Content{&mcp.TextContent{Text: prefix + args.Msg}},
 			}, nil, nil
 		},
 	)
@@ -224,6 +231,71 @@ func TestNativeToolCall(t *testing.T) {
 	text := res.Content[0].(*mcp.TextContent).Text
 	if text != "proxy works" {
 		t.Errorf("echo: got %q, want %q", text, "proxy works")
+	}
+}
+
+// TestNativeToolCall_NameCollision verifies that two upstreams providing a
+// tool with the same name are both reachable: each is exposed under a
+// qualified name, and each call reaches its own upstream. Before the fix the
+// first activated tool took the bare name and the other was silently dropped.
+func TestNativeToolCall_NameCollision(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	suffix := uuid.New().String()[:8]
+	upA := &store.Upstream{Name: "alpha" + suffix, URL: newPrefixedMockUpstream(t, "A:").URL, AuthType: "none"}
+	upB := &store.Upstream{Name: "beta" + suffix, URL: newPrefixedMockUpstream(t, "B:").URL, AuthType: "none"}
+	for _, up := range []*store.Upstream{upA, upB} {
+		if err := s.CreateUpstream(ctx, up); err != nil {
+			t.Fatalf("CreateUpstream: %v", err)
+		}
+		t.Cleanup(func() { _ = s.DeleteUpstream(ctx, up.ID) })
+	}
+
+	pool := mcpclient.NewPool(s, make([]byte, 32), nil, nil)
+	t.Cleanup(pool.Close)
+	sess := connectProxyClient(t, mcpserver.New(pool).Handler(), uuid.Nil)
+
+	searchRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mcp_tool_search",
+		Arguments: map[string]any{"query": "echo"},
+	})
+	if err != nil || searchRes.IsError {
+		t.Fatalf("mcp_tool_search: err=%v content=%v", err, searchRes)
+	}
+	var found []struct {
+		ToolName         string `json:"tool_name"`
+		UpstreamToolName string `json:"upstream_tool_name"`
+		UpstreamName     string `json:"upstream_name"`
+	}
+	if err := json.Unmarshal([]byte(searchRes.Content[0].(*mcp.TextContent).Text), &found); err != nil {
+		t.Fatalf("decode search result: %v", err)
+	}
+	names := map[string]string{} // upstream name -> exposed tool name
+	for _, f := range found {
+		if f.UpstreamName == upA.Name || f.UpstreamName == upB.Name {
+			if f.UpstreamToolName != "echo" {
+				t.Errorf("%s: upstream_tool_name = %q, want echo", f.ToolName, f.UpstreamToolName)
+			}
+			names[f.UpstreamName] = f.ToolName
+		}
+	}
+	wantA, wantB := upA.Name+"__echo", upB.Name+"__echo"
+	if names[upA.Name] != wantA || names[upB.Name] != wantB {
+		t.Fatalf("exposed names = %v, want %s and %s", names, wantA, wantB)
+	}
+
+	for name, want := range map[string]string{wantA: "A:hi", wantB: "B:hi"} {
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{"msg": "hi"}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if res.IsError {
+			t.Fatalf("%s returned error: %v", name, res.Content)
+		}
+		if got := res.Content[0].(*mcp.TextContent).Text; got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
 	}
 }
 
