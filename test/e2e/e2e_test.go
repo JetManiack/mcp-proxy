@@ -175,8 +175,8 @@ func TestE2E_AgentTokenFullChain(t *testing.T) {
 		if len(results) == 0 {
 			t.Fatal("expected ≥1 result, got none")
 		}
-		if results[0]["tool_name"] != "ping" {
-			t.Errorf("want tool_name=ping, got %q", results[0]["tool_name"])
+		if want := up.Name + "__ping"; results[0]["tool_name"] != want {
+			t.Errorf("want tool_name=%s, got %q", want, results[0]["tool_name"])
 		}
 	})
 
@@ -185,7 +185,7 @@ func TestE2E_AgentTokenFullChain(t *testing.T) {
 	// verify it can now be called directly without any wrapper.
 	t.Run("native_ping_call", func(t *testing.T) {
 		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
-			Name:      "ping",
+			Name:      up.Name + "__ping",
 			Arguments: map[string]any{},
 		})
 		if err != nil {

@@ -123,8 +123,12 @@ func TestMCPToolSearch(t *testing.T) {
 	if len(results) == 0 {
 		t.Fatal("mcp_tool_search: expected at least one result, got none")
 	}
-	if results[0]["tool_name"] != "echo" {
-		t.Errorf("first result tool_name: got %q, want echo", results[0]["tool_name"])
+	// Tools are exposed with their upstream name as prefix.
+	if want := up.Name + "__echo"; results[0]["tool_name"] != want {
+		t.Errorf("first result tool_name: got %q, want %q", results[0]["tool_name"], want)
+	}
+	if results[0]["upstream_tool_name"] != "echo" {
+		t.Errorf("first result upstream_tool_name: got %q, want echo", results[0]["upstream_tool_name"])
 	}
 }
 
@@ -217,9 +221,9 @@ func TestNativeToolCall(t *testing.T) {
 		t.Fatalf("mcp_tool_search returned error: %v", searchRes.Content)
 	}
 
-	// Step 2: call the upstream tool by its native name.
+	// Step 2: call the upstream tool by its exposed name, without any wrapper.
 	res, err := sess.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "echo",
+		Name:      up.Name + "__echo",
 		Arguments: map[string]any{"msg": "proxy works"},
 	})
 	if err != nil {
@@ -235,9 +239,10 @@ func TestNativeToolCall(t *testing.T) {
 }
 
 // TestNativeToolCall_NameCollision verifies that two upstreams providing a
-// tool with the same name are both reachable: each is exposed under a
-// qualified name, and each call reaches its own upstream. Before the fix the
-// first activated tool took the bare name and the other was silently dropped.
+// tool with the same name are both reachable: each is exposed under its
+// upstream-prefixed name, and each call reaches its own upstream. Before
+// prefixing, the first activated tool took the bare name and the other was
+// silently dropped.
 func TestNativeToolCall_NameCollision(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

@@ -155,9 +155,10 @@ Tools are loaded lazily per session. Use ` + "`mcp_tool_search`" + ` to discover
 2. After the search, found tools appear directly in your tool list with their original JSON Schema
 3. Call the tool by the ` + "`tool_name`" + ` the search returned — no wrapper needed
 
-When several upstreams provide a tool with the same name, each is exposed as
-` + "`<upstream>__<tool>`" + ` (for example ` + "`webtools__search`" + ` and
-` + "`glean__search`" + `), and ` + "`upstream_tool_name`" + ` carries the original name.
+Tool names are prefixed with their upstream: ` + "`<upstream>__<tool>`" + `
+(for example ` + "`webtools__search`" + `, ` + "`glean__chat`" + `). A tool whose name
+already starts with its upstream name keeps it (` + "`thanos_query_instant`" + `
+from upstream ` + "`thanos`" + `). ` + "`upstream_tool_name`" + ` carries the original name.
 
 Example:
 ` + "```" + `
@@ -273,7 +274,7 @@ func (s *Server) makeSearchHandler(sessionID string) func(context.Context, *mcp.
 		type result struct {
 			ToolName string `json:"tool_name"`
 			// UpstreamToolName is the upstream's own name for the tool, set
-			// only when ToolName was qualified because of a name collision.
+			// when ToolName was qualified with the upstream name.
 			UpstreamToolName string          `json:"upstream_tool_name,omitempty"`
 			Description      string          `json:"description"`
 			UpstreamID       string          `json:"upstream_id"`
