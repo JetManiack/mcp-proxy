@@ -29,13 +29,13 @@ Typical agent flow:
 
 ```
 mcp_tool_search(query="run shell command")
-→ [{"tool_name":"exec_command","upstream_id":"...","upstream_name":"sandbox", ...}]
+→ [{"tool_name":"sandbox__exec_command","upstream_tool_name":"exec_command","upstream_name":"sandbox", ...}]
 
-exec_command(command="echo", args=["hi"])
+sandbox__exec_command(command="echo", args=["hi"])
 → "hi"
 ```
 
-**Tool name collisions.** When several upstreams provide a tool with the same name, every one of them is exposed as `<upstream>__<tool>` (upstream name mapped to `[A-Za-z0-9_-]`), for example `glean__search` and `webtools__search`; `mcp_tool_search` returns that name in `tool_name` and the original in `upstream_tool_name`. Names provided by a single upstream are unchanged. Adding an upstream that introduces a collision therefore renames the existing tool too — agents should call the `tool_name` a search returned rather than hard-code names that other upstreams may share.
+**Tool names.** Every tool is exposed as `<upstream>__<tool>` (upstream name mapped to `[A-Za-z0-9_-]`), for example `webtools__search` and `glean__chat`, unless its name already starts with the upstream name: `thanos_query_instant` from upstream `thanos` stays as is rather than becoming `thanos__thanos_query_instant` (case-insensitive; `-` and `_` are treated alike). `mcp_tool_search` returns the exposed name in `tool_name` and the original in `upstream_tool_name`. Prefixing by default keeps names unique across upstreams and stable when upstreams are added; agents should call the `tool_name` a search returned.
 
 The proxy also exposes a `resource://mcp-proxy/guide` resource with a full usage guide that agents can read on first connect.
 

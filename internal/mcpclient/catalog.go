@@ -17,18 +17,18 @@ type CatalogEntry struct {
 	UpstreamName string
 
 	// ExposedName is the name agents see and call; set by NewCatalog. It is
-	// Tool.Name unless several upstreams provide a tool with that name, in
-	// which case every colliding entry is exposed as "<upstream>__<tool>":
-	// a bare name would let whichever upstream was activated first in a
-	// session silently shadow the others. Calls to the upstream always use
-	// Tool.Name.
+	// "<upstream>__<tool>", or Tool.Name unchanged when the tool name already
+	// starts with the upstream name (thanos_query_instant from upstream
+	// "thanos" stays as is, never thanos__thanos_query_instant). Qualifying
+	// by default keeps names unique across upstreams, so one upstream can
+	// never shadow another's tool, and stable when upstreams are added.
+	// Calls to the upstream always use Tool.Name.
 	ExposedName string
 }
 
-// qualifiedNameSeparator joins the upstream and tool name of a colliding
-// tool. A double underscore keeps the result within the [A-Za-z0-9_-]
-// character set LLM tool-calling APIs accept, and is unlikely to appear in
-// either part.
+// qualifiedNameSeparator joins the upstream and tool name. A double
+// underscore keeps the result within the [A-Za-z0-9_-] character set LLM
+// tool-calling APIs accept, and is unlikely to appear in either part.
 const qualifiedNameSeparator = "__"
 
 // BM25 parameters.
@@ -73,36 +73,15 @@ func NewCatalog(entries []*CatalogEntry) *Catalog {
 	return c
 }
 
-// assignExposedNames gives each entry the name it is exposed under. Names
-// provided by a single upstream are kept; names provided by several upstreams
-// are qualified with the upstream name for all of them, so the outcome does
-// not depend on upstream or activation order. If a qualified name still
-// clashes (two upstreams whose names sanitize to the same string), the
-// upstream ID prefix is added to make it unique.
+// assignExposedNames gives each entry the name it is exposed under: the tool
+// name itself when it already carries the upstream name as a prefix,
+// "<upstream>__<tool>" otherwise. Tools that keep their own name claim it
+// first, so a qualified name can never take a name some upstream exposes
+// natively. If a name is still taken by another upstream (two upstream
+// names sanitizing alike), the upstream-ID prefix is added to keep it unique.
 func assignExposedNames(entries []*CatalogEntry) {
-	providers := make(map[string]map[uuid.UUID]struct{}, len(entries))
-	for _, e := range entries {
-		ids, ok := providers[e.Tool.Name]
-		if !ok {
-			ids = make(map[uuid.UUID]struct{}, 1)
-			providers[e.Tool.Name] = ids
-		}
-		ids[e.UpstreamID] = struct{}{}
-	}
-
 	taken := make(map[string]uuid.UUID, len(entries))
-	var colliding []*CatalogEntry
-	for _, e := range entries {
-		if len(providers[e.Tool.Name]) > 1 {
-			colliding = append(colliding, e)
-			continue
-		}
-		e.ExposedName = e.Tool.Name
-		taken[e.ExposedName] = e.UpstreamID
-	}
-
-	for _, e := range colliding {
-		name := sanitizeToolNamePart(e.UpstreamName) + qualifiedNameSeparator + e.Tool.Name
+	claim := func(e *CatalogEntry, name string) {
 		if owner, ok := taken[name]; ok && owner != e.UpstreamID {
 			name = sanitizeToolNamePart(e.UpstreamName) + "_" + e.UpstreamID.String()[:8] +
 				qualifiedNameSeparator + e.Tool.Name
@@ -110,6 +89,44 @@ func assignExposedNames(entries []*CatalogEntry) {
 		e.ExposedName = name
 		taken[name] = e.UpstreamID
 	}
+
+	var qualify []*CatalogEntry
+	for _, e := range entries {
+		if hasUpstreamPrefix(e.Tool.Name, e.UpstreamName) {
+			claim(e, e.Tool.Name)
+			continue
+		}
+		qualify = append(qualify, e)
+	}
+	for _, e := range qualify {
+		claim(e, sanitizeToolNamePart(e.UpstreamName)+qualifiedNameSeparator+e.Tool.Name)
+	}
+}
+
+// hasUpstreamPrefix reports whether toolName already names its upstream:
+// it equals the upstream name or starts with "<upstream>_" (which also
+// covers "<upstream>__"). The comparison ignores case and treats every
+// character outside [a-z0-9] as '_', so upstream "my-server" matches tool
+// "my_server_query".
+func hasUpstreamPrefix(toolName, upstreamName string) bool {
+	prefix := normalizeNamePart(upstreamName)
+	if prefix == "" {
+		return false
+	}
+	name := normalizeNamePart(toolName)
+	return name == prefix || strings.HasPrefix(name, prefix+"_")
+}
+
+// normalizeNamePart lowercases s and maps every character outside [a-z0-9]
+// to '_', for prefix comparison only.
+func normalizeNamePart(s string) string {
+	b := []byte(strings.ToLower(s))
+	for i, c := range b {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			b[i] = '_'
+		}
+	}
+	return string(b)
 }
 
 // sanitizeToolNamePart maps an upstream name onto [A-Za-z0-9_-], replacing

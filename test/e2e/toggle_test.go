@@ -96,7 +96,7 @@ func TestE2E_ToolToggle(t *testing.T) {
 	callPing := func(t *testing.T) *mcp.CallToolResult {
 		t.Helper()
 		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
-			Name:      "ping",
+			Name:      up.Name + "__ping",
 			Arguments: map[string]any{},
 		})
 		if err != nil {
